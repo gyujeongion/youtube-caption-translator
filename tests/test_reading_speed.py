@@ -185,6 +185,24 @@ class PublicDownloadTests(unittest.TestCase):
             self.assertEqual(set(D.public_tracks("VID")), {"ja", "zh-TW", "en"})
 
 
+class AsrDownloadTests(unittest.TestCase):
+    def saved(self, *argv):
+        tracks = [track("en"), track("en", "ASR"), track("ko", "asr")]
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(D, "access_token", return_value="AT"), \
+                mock.patch.object(D, "list_tracks", return_value=tracks), \
+                mock.patch.object(D, "download", side_effect=lambda i, at: i.encode()), quiet():
+            out = ["--out-dir", d] if "--all" in argv else ["--out", os.path.join(d, "one.srt")]
+            D.main(["--video", "VID", *argv, *out])
+            return {p.name: p.read_text() for p in pathlib.Path(d).iterdir()}
+
+    def test_auto_generated_never_overwrites_the_uploaded_one(self):
+        self.assertEqual(self.saved("--all"), {"VID.en.srt": "T-en-standard"})
+        self.assertEqual(self.saved("--all", "--include-asr"),
+                         {"VID.en.srt": "T-en-standard", "VID.en.asr.srt": "T-en-ASR", "VID.ko.asr.srt": "T-ko-asr"})
+        self.assertEqual(self.saved("--lang", "en"), {"one.srt": "T-en-standard"})
+        self.assertEqual(self.saved("--lang", "ko"), {"one.srt": "T-ko-asr"})
+
+
 class TitleTests(unittest.TestCase):
     def test_regional_entry_follows_the_changed_fields(self):
         loc = {"en": {"title": "new", "description": "d"}, "en-US": {"title": "old", "description": "own"},

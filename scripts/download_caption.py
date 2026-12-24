@@ -10,7 +10,8 @@ track that is already published is the timing and meaning skeleton for every oth
 language, so you do not need the original editor SRT on disk.
 
 Only works for videos on the authorized channel (captions.download needs owner access).
-Auto-generated (ASR) tracks are skipped unless --include-asr is given.
+Auto-generated (ASR) tracks are skipped unless --include-asr is given, and are saved as
+<videoId>.<lang>.asr.srt. --lang prefers the uploaded track and falls back to the ASR one.
 
 Quota: captions.list 50 units + captions.download 200 units per track.
 --token follows the same convention as upload_caption.py.
@@ -27,7 +28,7 @@ import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _common as C  # noqa: E402
-from upload_caption import QUOTA_DOWNLOAD, QUOTA_LIST, access_token, download, list_tracks  # noqa: E402
+from upload_caption import QUOTA_DOWNLOAD, QUOTA_LIST, access_token, download, find_track, is_asr, list_tracks  # noqa: E402
 
 TRACK_LANG = re.compile(r"[A-Za-z]{2,3}(?:-(?:[A-Z]{2}|[A-Z][a-z]{3}|\d{3})(?=-|$))?")
 
@@ -51,7 +52,7 @@ def pick_tracks(tracks: list[dict], lang: str | None, include_asr: bool) -> list
     out = []
     for t in tracks:
         s = t.get("snippet", {})
-        if s.get("trackKind") == "asr" and not include_asr:
+        if is_asr(t) and not include_asr:
             continue
         if lang and s.get("language") != lang:
             continue
@@ -93,17 +94,17 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     at = access_token(a.token or C.default_token_name())
-    tracks = pick_tracks(list_tracks(a.video, at), a.lang, a.include_asr or bool(a.lang))
+    found = list_tracks(a.video, at)
+    uploaded = find_track(found, a.lang) if a.lang else None
+    tracks = [uploaded] if uploaded else pick_tracks(found, a.lang, a.include_asr or bool(a.lang))
     used = QUOTA_LIST
     if not tracks:
         raise SystemExit(f"no matching caption track on {a.video}" + (f" for '{a.lang}'" if a.lang else ""))
 
     for t in tracks:
         lang = t["snippet"]["language"]
-        if a.all:
-            path = C.expand_path(a.out_dir) / f"{a.video}.{lang}.srt"
-        else:
-            path = C.expand_path(a.out or f"{a.video}.{lang}.srt")
+        name = f"{a.video}.{lang}{'.asr' if is_asr(t) else ''}.srt"
+        path = C.expand_path(a.out_dir) / name if a.all else C.expand_path(a.out or name)
         if a.dry_run:
             print(f"DRY RUN: would download '{lang}' -> {path}")
             continue
