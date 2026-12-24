@@ -226,7 +226,7 @@ command.
 
 Also tell them, for `review` mode: the **first upload should be a private
 draft** (`upload_caption.py ... --draft`). Why: captions are public once
-published, and replacing a track later costs about 450-500 quota units. They
+published, and replacing a track later costs about 700 quota units. They
 check the draft in YouTube Studio and publish it there.
 
 ## Question 4 — Which YouTube channel?

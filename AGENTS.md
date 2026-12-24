@@ -96,7 +96,7 @@ python3 scripts/verify_srt.py source.srt translation.srt
   still stop if `verify_srt.py` fails or ambiguous blocks remain. A
   localized title (⑤) always needs the user's chosen wording.
 - Show the quota estimate before a batch: a new caption track is about 450
-  units (list 50 + insert 400), a replaced one about 500, and the default is
+  units (list 50 + insert 400), a replaced one about 700, and the default is
   about 10,000 units per day (about 22 new tracks per day).
 - In `review` mode, make the first upload a private draft (`--draft`).
 - Never commit OAuth tokens, `client_secret.json`, `ytcaption.env` or

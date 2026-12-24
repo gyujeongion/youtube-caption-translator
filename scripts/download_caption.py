@@ -3,6 +3,7 @@
     python3 download_caption.py --video <videoId> --lang en --out video.en.srt
     python3 download_caption.py --video <videoId> --all --out-dir <folder>   # every track -> <videoId>.<lang>.srt
     python3 download_caption.py --video <videoId> --all --out-dir <folder> --dry-run
+    python3 download_caption.py --video <videoId> --public --out-dir <folder>   # public video, no quota (needs yt-dlp)
 
 Used by the multi-language expansion (step 7 in SKILL.md): the reviewed pivot-language
 track that is already published is the timing and meaning skeleton for every other
@@ -19,26 +20,30 @@ from __future__ import annotations
 import argparse
 import os
 import pathlib
+import re
+import subprocess
 import sys
-import urllib.error
-import urllib.parse
-import urllib.request
+import tempfile
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _common as C  # noqa: E402
-from upload_caption import API, HTTP_TIMEOUT, QUOTA_LIST, access_token, list_tracks, raise_for_http  # noqa: E402
+from upload_caption import QUOTA_DOWNLOAD, QUOTA_LIST, access_token, download, list_tracks  # noqa: E402
 
-QUOTA_DOWNLOAD = 200
+TRACK_LANG = re.compile(r"[A-Za-z]{2,3}(?:-(?:[A-Z]{2}|[A-Z][a-z]{3}|\d{3})(?=-|$))?")
 
 
-def download(track_id: str, at: str) -> bytes:
-    q = urllib.parse.urlencode({"tfmt": "srt"})
-    req = urllib.request.Request(f"{API}/{track_id}?{q}", headers={"Authorization": f"Bearer {at}"})
-    try:
-        return urllib.request.urlopen(req, timeout=HTTP_TIMEOUT).read()
-    except urllib.error.HTTPError as e:
-        raise_for_http(e, "Download", 400)
-        raise  # unreachable
+def public_tracks(video: str) -> dict[str, bytes]:
+    """{language: SRT bytes} of the uploaded captions of a public video, through yt-dlp (no API quota)."""
+    tool = C.find_ytdlp()
+    if not tool:
+        raise SystemExit("error: --public needs yt-dlp")
+    with tempfile.TemporaryDirectory() as d:
+        r = subprocess.run([*tool, "-q", "--no-warnings", "--skip-download", "--write-subs", "--sub-langs", "all,-live_chat",
+                            "--sub-format", "srt", "-o", os.path.join(d, "x"), "--", video], capture_output=True, timeout=180)
+        if r.returncode:
+            raise SystemExit("error: yt-dlp: " + r.stderr.decode("utf-8", "replace").strip()[-300:])
+        # YouTube appends a track id to the language: x.zh-TW-AbCd-EfGh123.srt
+        return {TRACK_LANG.match(p.name[2:-4]).group(): p.read_bytes() for p in sorted(pathlib.Path(d).glob("x.*.srt"))}
 
 
 def pick_tracks(tracks: list[dict], lang: str | None, include_asr: bool) -> list[dict]:
@@ -63,12 +68,29 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--lang", help="language code of the one track to download")
     ap.add_argument("--out", help="output path for --lang (default: <videoId>.<lang>.srt)")
     ap.add_argument("--all", action="store_true", help="download every track into --out-dir")
+    ap.add_argument("--public", action="store_true",
+                    help="fetch every uploaded track of a public video with yt-dlp instead of the API (no quota)")
     ap.add_argument("--out-dir", default=".")
     ap.add_argument("--include-asr", action="store_true", help="also download auto-generated (ASR) tracks")
     ap.add_argument("--dry-run", action="store_true", help="list what would be downloaded; download nothing")
     a = ap.parse_args(argv)
-    if bool(a.all) == bool(a.lang):
-        raise SystemExit("error: give exactly one of --lang LANG or --all")
+    if sum(map(bool, (a.all, a.lang, a.public))) != 1:
+        raise SystemExit("error: give exactly one of --lang LANG, --all or --public")
+    if a.public:
+        folder = C.expand_path(a.out_dir)
+        got = public_tracks(a.video)
+        if not got:
+            raise SystemExit(f"no uploaded caption track on {a.video} (or the video is not public)")
+        for lang, raw in got.items():
+            path = folder / f"{a.video}.{lang}.srt"
+            if a.dry_run:
+                print(f"DRY RUN: would save '{lang}' -> {path}")
+                continue
+            folder.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(raw)
+            print(f"saved {path}")
+        print("quota used this run ~0 units")
+        return 0
 
     at = access_token(a.token or C.default_token_name())
     tracks = pick_tracks(list_tracks(a.video, at), a.lang, a.include_asr or bool(a.lang))

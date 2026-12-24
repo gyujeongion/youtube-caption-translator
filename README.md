@@ -90,8 +90,8 @@ speech-to-text key or pick a local model if you need one. Details:
 
 - **Daily quota.** YouTube gives a new Google Cloud project 10,000 units per
   day by default. Adding a caption track costs 400 units, and the tool checks
-  existing tracks first (50), so a new track is about 450 and a replaced one
-  about 500. That is about **22 new tracks per day**. Example: 4 videos x 2
+  existing tracks first (50), so a new track is about 450. A replaced one is
+  about 700, because the published version is backed up first. That is about **22 new tracks per day**. Example: 4 videos x 2
   languages = 8 tracks, about 3,600 units, fits in one day. The agent shows
   an estimate before every batch. The quota resets at midnight Pacific Time
   (approximately 16:00-17:00 in Korea). Numbers verified against Google's
@@ -200,7 +200,10 @@ python3 scripts/transcribe.py --input video.mp4 --engine deepgram --lang ko --ou
 # authorize a channel (one-time, per channel)
 python3 scripts/reauth_channel.py --token my_channel_token.json --secret client_secret.json --expect-channel UCxxxxxxxxxxxxxxxxxxxxxx
 
-# verify a translated SRT against the source before uploading
+# captions too fast to read: extend them into the silence after them, list what still has to be shortened
+python3 scripts/fit_timing.py translation.en.srt --speech source.ko.srt
+
+# verify a translated SRT against the source before uploading (timing, line length, reading speed)
 python3 scripts/verify_srt.py source.ko.srt translation.en.srt
 
 # check for truncated source utterances before translating (Korean sources only)
@@ -223,8 +226,10 @@ python3 scripts/set_localization.py --video VIDEO_ID --title "en=Your English Ti
 # many languages at once: titles/descriptions from one JSON file
 python3 scripts/set_localization.py --video VIDEO_ID --locs "<working folder>/locs.json"
 
-# multi-language expansion: pull the reviewed pivot track, then check each translation against it
-python3 scripts/download_caption.py --video VIDEO_ID --all --out-dir "<working folder>"
+# multi-language expansion: pull the reviewed pivot track, make a sheet with the maximum characters per caption,
+# then check each translation against the pivot
+python3 scripts/download_caption.py --video VIDEO_ID --all --out-dir "<working folder>"   # public video: --public costs no quota
+python3 scripts/align_pairs.py source.ko.srt "<working folder>/VIDEO_ID.en.srt" --budget ja,es -o "<working folder>/sheet.md"
 python3 scripts/check_parallel.py "<working folder>/VIDEO_ID.en.srt" "<working folder>/VIDEO_ID.ja.srt" --lang ja
 
 # pull thumbnail candidates
@@ -240,8 +245,11 @@ you can also pass an absolute path.
 Do it in two stages. First get **one pivot language** (usually English)
 exactly right, with a human checking the nuance. Only then let the agent
 expand to the other languages: each is translated from the reviewed pivot
-track with the same blocks and timecodes, cross-reviewed by a second agent,
-and checked by `check_parallel.py`, with no line-by-line human review. Pick the
+track with the same blocks and start times, cross-reviewed by a second agent,
+and checked by `check_parallel.py`, with no line-by-line human review. The same
+two seconds hold fewer readable characters in Japanese than in English, so each
+translator gets a character limit per caption and the check measures reading
+speed per language (limits from Netflix's timed text style guides). Pick the
 languages from your own audience data (YouTube Analytics by country) rather
 than a long list: every caption upload costs about 450 of the ~10,000 daily
 quota units. Titles get each language's own subtitle marker (`【日本語字幕】`,
@@ -280,13 +288,14 @@ timecodes still anchored to the original fragment boundaries, so
 | `scripts/frames_at.py` | Frames from the video to identify speakers and context |
 | `scripts/context_pack.py` | Contact sheets and a speaker-map form for the ambiguous blocks; `check` lists what is unresolved |
 | `scripts/flag_incomplete.py` | Find truncated utterances in the source SRT |
-| `scripts/verify_srt.py` | Mechanical timecode and line-length verification |
-| `scripts/align_pairs.py` | Source/target review table |
+| `scripts/fit_timing.py` | Extend captions that are too fast to read into the silence after them |
+| `scripts/verify_srt.py` | Mechanical check of timecodes, line length and reading speed |
+| `scripts/align_pairs.py` | Source/target review table; `--budget` adds the maximum characters per language |
 | `scripts/reauth_channel.py` | Authorize a channel and save its token |
-| `scripts/upload_caption.py` | Create or update a caption track |
-| `scripts/set_localization.py` | Locale-specific video titles and descriptions (`--locs` for many at once) |
-| `scripts/download_caption.py` | Download a video's existing caption tracks as SRT |
-| `scripts/check_parallel.py` | Check a translation against its pivot track (same blocks, timecodes, limits) |
+| `scripts/upload_caption.py` | Create or update a caption track; checks the SRT and backs up the published version first |
+| `scripts/set_localization.py` | Locale-specific video titles and descriptions (`--locs` for many at once, `--label` adds the subtitle marker) |
+| `scripts/download_caption.py` | Download a video's existing caption tracks as SRT (`--public`: no quota) |
+| `scripts/check_parallel.py` | Check a translation against its pivot track (same blocks, start times, line length, reading speed) |
 | `scripts/extract_thumbnails.py` | Thumbnail candidate frames and gallery |
 
 ## License

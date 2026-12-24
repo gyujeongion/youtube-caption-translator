@@ -1,10 +1,14 @@
 """Build a review table: attach the source text of each interval to every translated block.
 
     python3 align_pairs.py <source.srt> <translated.srt> [-o review_table.md]
+    python3 align_pairs.py <source.srt> <pivot.srt> --budget ja,es,de -o sheet.md   # translator sheet
 
 When the translation was merged into sentences, several source fragments map to
 one translated block. This prints that mapping as a table so you can check it by
 eye (nuance, omissions, distortions) before uploading.
+
+--budget adds, per block, how many characters a viewer can read in each language in
+that time slot. Give this sheet to the translators of the multi-language expansion.
 """
 from __future__ import annotations
 
@@ -16,7 +20,7 @@ import _common as C  # noqa: E402
 from verify_srt import parse  # noqa: E402
 
 
-def build(src_path: str, dst_path: str) -> str:
+def build(src_path: str, dst_path: str, langs: tuple[str, ...] = ()) -> str:
     src, dst = parse(C.expand_path(src_path)), parse(C.expand_path(dst_path))
     lines = [
         "# Translation review table",
@@ -28,7 +32,7 @@ def build(src_path: str, dst_path: str) -> str:
         "(3) preservation of proper nouns and terms. Report problems by block number.",
         "",
     ]
-    for y in dst:
+    for i, y in enumerate(dst):
         covered = [x for x in src if x["start"] >= y["start"] and x["end"] <= y["end"]]
         if not covered:
             covered = [x for x in src
@@ -39,6 +43,7 @@ def build(src_path: str, dst_path: str) -> str:
             f"## {y['index']}  {y['raw_start']} -> {y['raw_end']}",
             f"- SRC: {source_text}",
             f"- TGT: {target_text}",
+            *(["- MAX characters: " + ", ".join(f"{k} {C.char_budget(dst, i, k)}" for k in langs)] if langs else []),
             "",
         ]
     return "\n".join(lines)
@@ -50,6 +55,14 @@ def main(argv: list[str] | None = None) -> int:
     if any(a in ("-h", "--help") for a in args):
         print(__doc__)
         return 0
+    langs: tuple[str, ...] = ()
+    if "--budget" in args:
+        i = args.index("--budget")
+        if i + 1 >= len(args):
+            print(__doc__)
+            return 2
+        langs = tuple(x.strip() for x in args[i + 1].split(",") if x.strip())
+        args = args[:i] + args[i + 2:]
     out = None
     if "-o" in args:
         i = args.index("-o")
@@ -62,7 +75,7 @@ def main(argv: list[str] | None = None) -> int:
         print(__doc__)
         return 2
     try:
-        text = build(args[0], args[1])
+        text = build(args[0], args[1], langs)
     except (OSError, ValueError) as e:  # missing file, or an SRT saved in a legacy encoding
         C.eprint(f"error: {e}")
         return 2

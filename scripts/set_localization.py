@@ -16,16 +16,22 @@ localized titles so only viewers of that locale see a different title.
 defaults to the prefs `token_file`, else my_channel_token.json.
 
 Default behavior:
-- Corrects `defaultLanguage` to the original spoken language (--original-language,
+- Corrects `defaultLanguage` and `defaultAudioLanguage` to the original spoken language (--original-language,
   default: prefs `source_language`, else ko).
   If a channel's settings have defaultLanguage set to en while the actual
   title is Korean, "en locale" gets misread as "defaultLanguage" and English
   viewers end up seeing the original Korean title instead of the localized
   one -- the opposite of what you want. Use --keep-default-language to skip
   this correction if you're sure defaultLanguage is already set correctly.
-- Does NOT auto-append any suffix (like "(ENG SUB)") to a localized title --
-  you decide the exact wording and pass it in whole, since title tone is a
-  judgment call this script shouldn't make for you.
+- Keeps an existing regional variant in step: if YouTube or you created `en-US`, viewers in
+  the US see that instead of `en`, so a new `en` title is copied to it (only the fields you
+  changed). Chinese variants are left alone because they are written differently.
+- Adds no suffix to a title unless you pass --label. --label appends each language's own
+  marker ("(ENG SUB)", "【日本語字幕】", ...) to the titles you set, --label-all to every
+  localized title already there. Only languages that really have an uploaded caption track
+  get one, so upload the captions first (+50 quota units).
+- --dry-run prints the changes and sends nothing. The previous state is saved to
+  <config dir>/caption_backup/ before every change.
 - Leaves descriptions untouched by default. --description LANG=TEXT (repeatable),
   a "description" key in --locs, or --en-description replace that locale's
   description only.
@@ -40,15 +46,18 @@ import argparse
 import json
 import os
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _common as C  # noqa: E402
-from upload_caption import access_token, raise_for_http  # noqa: E402  (reuse auth logic from the same folder)
+from upload_caption import access_token, find_track, list_tracks, raise_for_http  # noqa: E402  (reuse auth logic from the same folder)
 
 API = "https://www.googleapis.com/youtube/v3/videos"
+LABELS = {"en": " (ENG SUB)", "ja": "【日本語字幕】", "id": " (Sub Indo)", "es": " (Sub Español)", "zh": "【中字】",
+          "th": " (ซับไทย)", "de": " (Deutsche Untertitel)", "vi": " (Vietsub)", "fr": " (VOSTFR)", "pt": " (Legendado)"}
 
 
 def get_video(at: str, video_id: str) -> dict:
@@ -135,6 +144,29 @@ def load_locs(path: str) -> tuple[dict[str, str], dict[str, str]]:
     return titles, descs
 
 
+def sync_regional(loc: dict, changed: dict[str, set[str]]) -> None:
+    """Copy the changed fields of 'en' to an existing 'en-US' (same for other languages, except Chinese)."""
+    for key in loc:
+        base = C.base_lang(key)
+        if key not in changed and key != base and base != "zh" and base in changed:
+            loc[key] = {**loc[key], **{f: loc[base][f] for f in changed[base]}}
+
+
+def add_labels(loc: dict, langs, tracks: list[dict]) -> list[str]:
+    """Append the caption marker to these languages' titles; return the ones without a caption track."""
+    skipped = []
+    for key in langs:
+        base = C.base_lang(key)
+        mark = LABELS.get(base)
+        if not mark or mark.strip().lower() in loc[key]["title"].lower():
+            continue
+        if any(find_track(tracks, k) for k in ((key, "zh-TW", "zh-Hant") if base == "zh" else (key, base))):
+            loc[key] = {**loc[key], "title": loc[key]["title"].rstrip() + mark}
+        else:
+            skipped.append(key)
+    return skipped
+
+
 def build_body(video_id: str, sn: dict, loc: dict, titles: dict[str, str], en_description: str | None,
                original_language: str, keep_default_language: bool,
                descriptions: dict[str, str] | None = None) -> dict:
@@ -152,6 +184,8 @@ def build_body(video_id: str, sn: dict, loc: dict, titles: dict[str, str], en_de
         entry.setdefault("title", sn["title"])
         entry["description"] = desc
         new_loc[lang] = entry
+    sync_regional(new_loc, {k: {f for f, m in (("title", titles), ("description", descs)) if k in m}
+                            for k in {*titles, *descs}})
     body = {
         "id": video_id,
         "snippet": {
@@ -166,6 +200,7 @@ def build_body(video_id: str, sn: dict, loc: dict, titles: dict[str, str], en_de
     }
     if not keep_default_language:
         body["snippet"]["defaultLanguage"] = original_language
+        body["snippet"]["defaultAudioLanguage"] = original_language
     return body
 
 
@@ -187,7 +222,10 @@ def main(argv: list[str] | None = None) -> int:
                     help="original spoken language; defaultLanguage is corrected to this "
                          "(default: prefs source_language, else ko)")
     ap.add_argument("--keep-default-language", action="store_true",
-                    help="skip the defaultLanguage correction")
+                    help="skip the defaultLanguage / defaultAudioLanguage correction")
+    ap.add_argument("--label", action="store_true", help="append each language's subtitle marker to the titles you set")
+    ap.add_argument("--label-all", action="store_true", help="append the marker to every localized title")
+    ap.add_argument("--dry-run", action="store_true", help="print the changes, send nothing")
     ap.add_argument("--show", action="store_true", help="only print current state, then exit")
     args = ap.parse_args(argv)
 
@@ -218,12 +256,36 @@ def main(argv: list[str] | None = None) -> int:
     if args.show:
         return 0
 
-    if not titles and not args.en_description and not descriptions:
-        raise SystemExit("need --title LANG=TEXT, --locs FILE, --description or --en-description; "
+    if not titles and not args.en_description and not descriptions and not args.label_all:
+        raise SystemExit("need --title LANG=TEXT, --locs FILE, --description, --en-description or --label-all; "
                          "use --show to only inspect")
 
     body = build_body(args.video, sn, loc, titles, args.en_description, original, args.keep_default_language,
                       descriptions)
+    new = body["localizations"]
+    if args.label or args.label_all:
+        touched = [k for k in new if new[k] != loc.get(k) or k in titles]
+        langs = [k for k in new if C.base_lang(k) != C.base_lang(original)] if args.label_all else touched
+        skipped = add_labels(new, langs, list_tracks(args.video, at))
+        if skipped:
+            print(f"no caption track, so no marker: {', '.join(skipped)}")
+    for lang, entry in new.items():
+        if len(entry["title"]) > 100:
+            raise SystemExit(f"error: '{lang}' title is {len(entry['title'])} characters; YouTube allows 100")
+    print("--- changes")
+    for key in ("defaultLanguage", "defaultAudioLanguage"):
+        if sn.get(key) != body["snippet"][key]:
+            print(f"{key}: {sn.get(key)} -> {body['snippet'][key]}")
+    for lang in sorted(new):
+        if new[lang] != loc.get(lang):
+            print(f"{lang}: {loc.get(lang, {}).get('title')} -> {new[lang]['title']}")
+    if args.dry_run:
+        print("DRY RUN: nothing sent")
+        return 0
+    keep = C.config_dir() / "caption_backup" / f"{args.video}.title.{time.strftime('%Y%m%d_%H%M%S')}.json"
+    keep.parent.mkdir(parents=True, exist_ok=True)
+    C.write_text_lf(keep, json.dumps(it, ensure_ascii=False, indent=1))
+    print(f"previous state: {keep}")
     res = put_video(at, body)
     s2 = res["snippet"]
     print("---")

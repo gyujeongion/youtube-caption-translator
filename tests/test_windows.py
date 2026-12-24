@@ -1030,6 +1030,7 @@ class UploadPayloadTests(unittest.TestCase):
                 return support.FakeNet(handler)(req, timeout=timeout)
             out = io.StringIO()
             with mock.patch("urllib.request.urlopen", fake_urlopen), mock.patch.object(C, "is_windows", return_value=True), \
+                    mock.patch.object(U, "video_seconds", return_value=60), \
                     contextlib.redirect_stdout(out):
                 code = U.main(["--video", "VID", "--srt", f'"{srt}"', "--token", f'"{tok}"', "--dry-run"])
             self.assertEqual(code, 0)

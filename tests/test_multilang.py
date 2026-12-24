@@ -10,6 +10,7 @@ import urllib.error
 import support  # noqa: F401  (puts scripts/ on sys.path)
 from support import quiet, temp_home
 
+import _common as C
 import check_parallel as P
 import download_caption as D
 import set_localization as L
@@ -97,10 +98,10 @@ class CheckParallelTests(unittest.TestCase):
         self.assertIn("#5 proper noun missing? DJ", warn)
 
     def test_parse_keep_and_lang_from_name(self):
-        self.assertEqual(P.parse_keep("95, 144,"), {95, 144})
+        self.assertEqual(C.parse_blocks("95, 144,"), {95, 144})
         with self.assertRaises(ValueError):
-            P.parse_keep("95,x")
-        self.assertEqual(P.lang_from_name(pathlib.Path("abc.zh-TW.srt")), "zh-TW")
+            C.parse_blocks("95,x")
+        self.assertEqual(C.lang_from_name(pathlib.Path("abc.zh-TW.srt")), "zh-TW")
         self.assertEqual(P.line_limit("zh-TW"), 18)
 
     def test_cli_exit_codes(self):

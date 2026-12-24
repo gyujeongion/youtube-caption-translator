@@ -7,7 +7,10 @@
 The multi-language expansion reuses the reviewed pivot track's merged blocks 1:1 (no
 new boundaries), so this replaces verify_srt.py for those files. It checks:
 
-- same number of blocks, same order, identical timecodes as the pivot track
+- same number of blocks, same order, same start times as the pivot track; an end may
+  stretch up to 1.5 s into the silence after it (fit_timing.py)
+- reading speed for the target language: the time slots come from the pivot, but how
+  many characters fit into a second differs per language
 - no empty block; no leftover source-language script (--source-lang, default: prefs
   source_language) and no block left identical to the pivot (= probably untranslated)
 - at most 2 lines per block, per-language line-length limits (CJK counts characters)
@@ -27,10 +30,10 @@ import os
 import pathlib
 import re
 import sys
-import unicodedata
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _common as C  # noqa: E402
+from verify_srt import to_ms  # noqa: E402
 
 # max display width per line; CJK: one character = one cell
 LINE_LIMITS = {"ja": 18, "zh": 18, "ko": 20, "th": 40}
@@ -45,7 +48,6 @@ SOURCE_SCRIPT = {
 }
 TIMECODE = re.compile(r"(\d{1,2}:\d\d:\d\d[,.]\d{1,3})\s*-->\s*(\d{1,2}:\d\d:\d\d[,.]\d{1,3})")
 PROPER = re.compile(r"\b[A-Z][A-Za-z0-9\u00C0-\u024F]*[A-Z][A-Za-z0-9\u00C0-\u024F]*\b")
-MUSIC = ("\u266a", "\u266b")
 
 
 def parse_srt(text: str) -> list[tuple[str, str, list[str]]]:
@@ -67,50 +69,22 @@ def _norm(tc: str) -> str:
     return f"{int(h):02d}:{m}:{s},{ms.ljust(3, '0')[:3]}"
 
 
-def base_lang(lang: str) -> str:
-    return lang.split("-")[0].lower()
-
-
 def line_limit(lang: str) -> int:
-    return LINE_LIMITS.get(base_lang(lang), DEFAULT_LIMIT)
+    return LINE_LIMITS.get(C.base_lang(lang), DEFAULT_LIMIT)
 
 
-def width(line: str, lang: str) -> int:
-    if base_lang(lang) in ("th", "hi"):
-        # combining vowel/tone marks take no cell of their own
-        return sum(1 for ch in line if unicodedata.category(ch) not in ("Mn", "Me", "Mc"))
-    return len(line)
-
-
-def lang_from_name(path: pathlib.Path) -> str:
-    parts = path.name.split(".")
-    return parts[-2] if len(parts) >= 3 else ""
-
-
-def parse_keep(text: str) -> set[int]:
-    out = set()
-    for item in (text or "").split(","):
-        item = item.strip()
-        if not item:
-            continue
-        if not item.isdigit():
-            raise ValueError(f"--keep-same expects block numbers like 95,144, got {item!r}")
-        out.add(int(item))
-    return out
-
-
-def check(pivot: list, target: list, lang: str, source_lang: str = "", keep: set[int] | None = None
-          ) -> tuple[list[str], list[str]]:
+def check(pivot: list, target: list, lang: str, source_lang: str = "", keep: set[int] | None = None,
+          allow: set[int] | None = None) -> tuple[list[str], list[str]]:
     """Return (errors, warnings)."""
     keep = keep or set()
     errors: list[str] = []
     warnings: list[str] = []
     limit = line_limit(lang)
-    src_re = SOURCE_SCRIPT.get(base_lang(source_lang)) if base_lang(source_lang) != base_lang(lang) else None
+    src_re = SOURCE_SCRIPT.get(C.base_lang(source_lang)) if C.base_lang(source_lang) != C.base_lang(lang) else None
     if len(pivot) != len(target):
         errors.append(f"block count differs: pivot {len(pivot)} vs translation {len(target)}")
     for n, (p, t) in enumerate(zip(pivot, target), 1):
-        if p[:2] != t[:2]:
+        if p[0] != t[0] or not 0 <= to_ms(t[1]) - to_ms(p[1]) <= C.LINGER_MS:
             errors.append(f"#{n} timecode differs: {p[0]} --> {p[1]} vs {t[0]} --> {t[1]}")
         if not t[2]:
             errors.append(f"#{n} empty block")
@@ -119,20 +93,22 @@ def check(pivot: list, target: list, lang: str, source_lang: str = "", keep: set
         p_body = " ".join(p[2]).strip()
         if src_re and src_re.search(body):
             errors.append(f"#{n} source-language text left over: {body}")
-        exempt = n in keep or any(m in p_body for m in MUSIC) or p_body.startswith("[")
+        exempt = n in keep or C.is_music(p_body)
         if not exempt and body == p_body and re.search(r"[A-Za-z]{3}", body):
             errors.append(f"#{n} identical to the pivot (untranslated?): {body}  "
                           f"-- if it should stay, pass --keep-same {n}")
         if len(t[2]) > 2:
             errors.append(f"#{n} {len(t[2])} lines (max 2)")
         for line in t[2]:
-            w = width(line, lang)
+            w = C.reading_length(line, lang)
             if w > limit:
                 warnings.append(f"#{n} line length {w} > {limit}: {line}")
         for tok in sorted(set(PROPER.findall(p_body))):
             if tok not in body:
                 warnings.append(f"#{n} proper noun missing? {tok}")
-    return errors, warnings
+    entries = [{"start": to_ms(s), "end": to_ms(e), "text": "\n".join(lines)} for s, e, lines in target]
+    fast, slow = C.speed_problems(entries, lang, allow or set())
+    return errors + fast, warnings + slow
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -145,22 +121,24 @@ def main(argv: list[str] | None = None) -> int:
                     help="original spoken language, to catch leftover source text (default: prefs source_language)")
     ap.add_argument("--keep-same", default="", metavar="N,N",
                     help="block numbers that correctly stay identical to the pivot (puns, brand phrases)")
+    ap.add_argument("--allow", default="", metavar="N,N",
+                    help="block numbers whose reading-speed error is accepted (a chant, a repeated hook)")
     ap.add_argument("--max-warnings", type=int, default=40)
     a = ap.parse_args(argv)
 
     target_path = C.expand_path(a.target)
-    lang = a.lang or lang_from_name(target_path)
+    lang = a.lang or C.lang_from_name(target_path)
     if not lang:
         raise SystemExit("error: cannot tell the language from the file name; pass --lang")
     source_lang = a.source_lang if a.source_lang is not None else (C.load_prefs().get("source_language") or "")
     try:
-        keep = parse_keep(a.keep_same)
+        keep, allow = C.parse_blocks(a.keep_same), C.parse_blocks(a.allow)
         pivot = parse_srt(C.read_text_file(C.expand_path(a.pivot)))
         target = parse_srt(C.read_text_file(target_path))
     except (ValueError, FileNotFoundError) as e:
         raise SystemExit(f"error: {e}") from None
 
-    errors, warnings = check(pivot, target, lang, source_lang, keep)
+    errors, warnings = check(pivot, target, lang, source_lang, keep, allow)
     print(f"[{lang}] {target_path.name}: {len(target)} blocks | {len(errors)} errors | {len(warnings)} warnings")
     for e in errors:
         print(f"  x {e}")

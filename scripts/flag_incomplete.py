@@ -102,6 +102,13 @@ def check_seams(ko: str):
     return None
 
 
+PAUSE_MS = 700   # a fragment that continues sooner than this is one utterance the editor chopped up
+
+
+def continues(entries: list[dict], i: int) -> bool:
+    return i + 1 < len(entries) and entries[i + 1]["start"] - entries[i]["end"] <= PAUSE_MS
+
+
 def is_korean(text: str) -> bool:
     """True if a meaningful share of the letters are Hangul syllables."""
     letters = [c for c in text if c.isalpha()]
@@ -133,7 +140,7 @@ def main():
     if args.merged:
         # Group source fragments by the translated block boundaries and judge the merged text.
         try:
-            tgt = parse(C.expand_path(args.merged))
+            blocks = tgt = parse(C.expand_path(args.merged))
         except (OSError, ValueError) as e:
             C.eprint(f"error: {e}")
             raise SystemExit(2) from None
@@ -144,17 +151,20 @@ def main():
             ko = " / ".join(s["text"].replace("\n", " ") for s in inside)
             groups.append((i, blk["start"], ko, blk["text"].replace("\n", " ")))
     else:
-        groups = [(i, s["start"], s["text"], "") for i, s in enumerate(src, 1)]
+        blocks = src
+        groups = [(i, s["start"], s["text"].replace("\n", " "), "") for i, s in enumerate(src, 1)]
 
     hits = []
     for idx, start, ko, en in groups:
         verdict = classify(ko)
-        if verdict and (args.weak or verdict[0] == "strong"):
+        if verdict and (args.weak or verdict[0] == "strong") and not continues(blocks, idx - 1):
             hits.append((idx, start, ko, en, verdict))
             continue
         # Also check seams between fragments in a merged group: if a predicate follows
         # "...거 중에" instead of a noun, the words in between were cut out of the edit.
-        gap = check_seams(ko)
+        # Before merging, look at the seam with the next fragment.
+        after = blocks[idx]["text"].replace("\n", " ") if not args.merged and idx < len(blocks) else ""
+        gap = check_seams(f"{ko} / {after}" if after else ko)
         if gap:
             hits.append((idx, start, ko, en, ("strong", gap)))
 

@@ -266,17 +266,17 @@ and the per-method pages linked in the table.
 | Add a caption track (`captions.insert`) | 400 | <https://developers.google.com/youtube/v3/docs/captions/insert> |
 | Replace an existing caption track (`captions.update`) | 450 | <https://developers.google.com/youtube/v3/docs/captions/update> |
 | List caption tracks (`captions.list`) | 50 | <https://developers.google.com/youtube/v3/docs/captions/list> |
+| Download a caption track (`captions.download`) | 200 | <https://developers.google.com/youtube/v3/determine_quota_cost> |
 | Delete a caption track (`captions.delete`) | 50 | <https://developers.google.com/youtube/v3/docs/captions/delete> |
 | Set localized title (`videos.update`) | 50 | <https://developers.google.com/youtube/v3/docs/videos/update> |
 | Read video info (`videos.list`) | 1 | <https://developers.google.com/youtube/v3/determine_quota_cost> |
 
-`captions.download` is not in Google's cost table (UNVERIFIED); this tool
-does not use it.
-
 - **How this tool spends units (our arithmetic, not a Google statement):**
-  `upload_caption.py` first calls `captions.list` (50) and then inserts (400)
-  or updates (450). So a **new track is about 450 units** and a **replaced
-  track about 500**. Running `upload_caption.py --list` yourself before an
+  `upload_caption.py` first calls `captions.list` (50) and `videos.list` (1),
+  then inserts (400), or downloads the published version as a backup (200) and
+  updates (450). So a **new track is about 450 units** and a **replaced track
+  about 700**, or about 500 with `--current <folder>` (the published SRTs
+  fetched with `download_caption.py --public`, which costs no quota). Running `upload_caption.py --list` yourself before an
   upload costs another 50, and every `check_setup.py` run spends 1 unit
   (`channels.list`). A localized title update (`videos.update`) is about 50.
   At 10,000 units per day that is about **22 new tracks per day**.

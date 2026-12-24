@@ -87,7 +87,8 @@ OAuth, 할당량 유닛, SRT 같은 낯선 말은 [용어집](references/setup-w
 
 - **하루 할당량.** 새 구글 클라우드 프로젝트는 기본으로 하루 10,000 유닛을 받고,
   자막 트랙 하나를 추가할 때 400 유닛이 들고, 이 도구는 기존 트랙을 먼저
-  조회(50)하므로 새 트랙은 약 450, 교체는 약 500 유닛입니다. 그래서 **하루에
+  조회(50)하므로 새 트랙은 약 450 유닛입니다. 교체는 올라가 있던 자막을 먼저
+  백업하므로 약 700 유닛입니다. 그래서 **하루에
   새 트랙 약 22개**가 상한입니다. 예: 영상 4개 x 2개 언어 = 트랙 8개, 약 3,600
   유닛이라 하루에 됩니다. 에이전트가 작업 전에 예상치를 보여 줍니다. 할당량은
   태평양 시간 자정에 초기화되며 한국 시간으로는 대략 16시~17시입니다(서머타임에
@@ -188,6 +189,9 @@ python3 scripts/transcribe.py --input video.mp4 --engine deepgram --lang ko --ou
 # 채널 인증 (채널마다 한 번)
 python3 scripts/reauth_channel.py --token my_channel_token.json --secret client_secret.json --expect-channel UCxxxxxxxxxxxxxxxxxxxxxx
 
+# 읽기에 너무 빠른 자막을 말 뒤의 빈 시간까지 늘리고, 그래도 줄여야 할 자막을 알려 줌
+python3 scripts/fit_timing.py translation.en.srt --speech source.ko.srt
+
 # 업로드 전에 번역 SRT를 원본과 대조해 검증
 python3 scripts/verify_srt.py source.ko.srt translation.en.srt
 
@@ -211,8 +215,9 @@ python3 scripts/set_localization.py --video VIDEO_ID --title "en=Your English Ti
 # 여러 언어 제목·설명을 JSON 파일 하나로 한 번에
 python3 scripts/set_localization.py --video VIDEO_ID --locs "<작업 폴더>/locs.json"
 
-# 다국어 확장: 검수 끝난 기준 언어 트랙을 받고, 각 번역본을 그것과 대조 검증
-python3 scripts/download_caption.py --video VIDEO_ID --all --out-dir "<작업 폴더>"
+# 다국어 확장: 검수 끝난 기준 언어 트랙을 받고, 자막마다 최대 글자 수가 적힌 번역표를 만든 뒤, 각 번역본을 기준 트랙과 대조 검증
+python3 scripts/download_caption.py --video VIDEO_ID --all --out-dir "<작업 폴더>"   # 공개 영상은 --public을 쓰면 할당량이 들지 않음
+python3 scripts/align_pairs.py source.ko.srt "<작업 폴더>/VIDEO_ID.en.srt" --budget ja,es -o "<작업 폴더>/sheet.md"
 python3 scripts/check_parallel.py "<작업 폴더>/VIDEO_ID.en.srt" "<작업 폴더>/VIDEO_ID.ja.srt" --lang ja
 
 # 썸네일 후보 뽑기
@@ -225,9 +230,10 @@ python3 scripts/extract_thumbnails.py gallery --picks-dir "<작업 폴더>/thumb
 ## 여러 언어로 늘리기
 
 두 단계로 합니다. 먼저 **기준 언어 하나**(보통 영어)를 사람이 뉘앙스까지 확인해 완벽하게 맞춥니다.
-그다음에만 에이전트가 다른 언어로 확장합니다. 각 언어는 검수된 기준 트랙을 같은 블록·타임코드 그대로
+그다음에만 에이전트가 다른 언어로 확장합니다. 각 언어는 검수된 기준 트랙의 블록과 시작 시각을 그대로 써서
 번역하고, 다른 에이전트가 교차검수하고, `check_parallel.py`로 기계검증합니다. 줄 단위 사람 검수는
-없습니다. 언어는 긴 목록보다 내 시청자 데이터(유튜브 애널리틱스 국가별 조회)로 고르세요. 자막 하나
+없습니다. 같은 2초에 읽을 수 있는 글자 수는 언어마다 다릅니다. 그래서 번역 전에 자막마다 최대 글자 수를
+알려 주고, 검증할 때 언어별 읽기 속도를 잽니다(기준은 넷플릭스 언어별 자막 지침). 언어는 긴 목록보다 내 시청자 데이터(유튜브 애널리틱스 국가별 조회)로 고르세요. 자막 하나
 올릴 때마다 하루 약 10,000 쿼터 중 450 정도를 씁니다. 제목에는 언어별 관용 자막 표기를 붙입니다
 (`【日本語字幕】`, `(Sub Indo)`, `(Vietsub)`, `(VOSTFR)` 등). 자세한 내용은 SKILL.md ⑦.
 
@@ -263,13 +269,14 @@ python3 scripts/extract_thumbnails.py gallery --picks-dir "<작업 폴더>/thumb
 | `scripts/frames_at.py` | 영상 프레임으로 화자와 상황 파악 |
 | `scripts/context_pack.py` | 애매한 블록의 컨택트 시트와 화자 지도 양식, `check`로 미해결 목록 확인 |
 | `scripts/flag_incomplete.py` | 원본 SRT의 끊긴 발화 찾기 |
-| `scripts/verify_srt.py` | 타임코드와 줄 길이 기계 검증 |
-| `scripts/align_pairs.py` | 원본/번역 검수 표 |
+| `scripts/fit_timing.py` | 읽기에 너무 빠른 자막을 말 뒤의 빈 시간까지 늘리기 |
+| `scripts/verify_srt.py` | 타임코드, 줄 길이, 읽기 속도 기계 검증 |
+| `scripts/align_pairs.py` | 원본/번역 검수 표. `--budget`은 언어별 최대 글자 수 추가 |
 | `scripts/reauth_channel.py` | 채널 인증과 토큰 저장 |
-| `scripts/upload_caption.py` | 자막 트랙 생성 또는 갱신 |
-| `scripts/set_localization.py` | 언어별 영상 제목·설명 (`--locs`로 여러 언어 한 번에) |
-| `scripts/download_caption.py` | 영상에 이미 있는 자막 트랙을 SRT로 받기 |
-| `scripts/check_parallel.py` | 번역본을 기준 트랙과 대조 검증(같은 블록·타임코드·줄 길이) |
+| `scripts/upload_caption.py` | 자막 트랙 생성 또는 갱신. 올리기 전에 SRT를 검사하고 기존 자막을 백업 |
+| `scripts/set_localization.py` | 언어별 영상 제목·설명 (`--locs`로 여러 언어 한 번에, `--label`로 자막 표기 붙이기) |
+| `scripts/download_caption.py` | 영상에 이미 있는 자막 트랙을 SRT로 받기 (`--public`은 할당량 0) |
+| `scripts/check_parallel.py` | 번역본을 기준 트랙과 대조 검증(블록, 시작 시각, 줄 길이, 읽기 속도) |
 | `scripts/extract_thumbnails.py` | 썸네일 후보 프레임과 갤러리 |
 
 ## 라이선스

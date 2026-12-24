@@ -28,12 +28,13 @@ Phase 0  check_setup.py       first-run wizard (once) — see "Phase 0" below
 video.mp4 ──⓪   frames_at.py + context_pack.py   identify speakers & context (required before translating)
 source.srt ──①   sentence-merged translation ──▶ <name>.<lang>.srt
           ①.5 flag_incomplete.py    detect truncated utterances (Korean sources only)
-          ②   verify_srt.py         mechanical check (boundaries, overlap, line length)
+          ②   fit_timing.py         give fast captions the silence after them
+              verify_srt.py         mechanical check (boundaries, overlap, line length, reading speed)
           ③   align_pairs.py        source↔target side-by-side table for nuance review
           ④   upload_caption.py     create/update the YouTube caption track
           ⑤   set_localization.py   set a locale-specific title (e.g. "(ENG SUB)")
           ⑥   extract_thumbnails.py extract & gallery candidate thumbnail frames
-          ⑦   multi-language        download_caption → parallel translation → check_parallel → cross-review → upload
+          ⑦   multi-language        download_caption → character budget → parallel translation → fit_timing → check_parallel → cross-review → upload
 ```
 
 **Two stages, always in this order:**
@@ -48,7 +49,7 @@ source.srt ──①   sentence-merged translation ──▶ <name>.<lang>.srt
 
 Do not start stage 2 while the pivot is still being corrected: every pivot
 mistake is copied into every language, and fixing it afterwards means
-re-editing and re-uploading N files (and N × 450-500 quota units).
+re-editing and re-uploading N files (and N × about 700 quota units).
 
 The circled markers (Ⓐ ⓪ ① ...) are only labels. If a console does not draw
 them, read them as A, 0, 1, 1.5, 2 ...
@@ -215,7 +216,7 @@ STT output is a **draft, not ground truth**:
   upload **only after explicit approval** for that video. Recommended for
   the first videos. **For the very first upload, use `--draft`** (a private
   draft): captions are public once published, and replacing a track later
-  costs 450-500 quota units. The user checks the draft in YouTube Studio,
+  costs about 700 quota units. The user checks the draft in YouTube Studio,
   then publishes it there.
 - **direct** — translate → mechanical verify (must pass) → upload
   immediately, no per-video approval. The user chose this at setup time and
@@ -228,7 +229,8 @@ STT output is a **draft, not ground truth**:
 **Quota rule.** YouTube allows roughly 10,000 API units per day per Google
 Cloud project by default. `upload_caption.py` first lists existing tracks
 (50 units), so a **new** track costs about 450 and a **replaced** track about
-500. Running `--list` yourself first costs another 50, and each
+700 (450 plus 200 to back up the published version; about 500 with
+`--current`, see ⑦). Running `--list` yourself first costs another 50, and each
 `check_setup.py` run spends 1. That is about **22 new tracks per day**.
 **Before any batch, tell the user the estimate.** Worked example: 4 videos ×
 2 languages = 8 tracks ≈ 3,600 units (plus about 50 per localized title
@@ -315,7 +317,9 @@ about **those only**.
 2. Group source entries into semantic units (one sentence / one breath).
 3. Merged-group start = first fragment's start, end = last fragment's end.
    **Only place boundaries on original boundaries** (never invent a new
-   timecode) — the verification step checks exactly this.
+   timecode) — the verification step checks exactly this. The one exception:
+   an end may stretch up to 1.5 seconds into the silence after the speech,
+   and `fit_timing.py` does that for you in ②.
 4. **Don't auto-merge adjacent fragments just because they're close in
    time.** In multi-speaker footage with irregular interruptions (vlogs,
    interviews), neighboring fragments can belong to a different speaker, a
@@ -366,13 +370,26 @@ by asking).
 ### ② Mechanical verification (never skip)
 
 ```bash
+python3 scripts/fit_timing.py <translation.srt> --speech <source.srt>   # rewrites the end times in place
 python3 scripts/verify_srt.py <source.srt> <translation.srt>
 ```
+
+Name the translation `<name>.<lang>.srt`: both scripts read the language from
+the file name.
 
 If entry counts differ, it automatically switches to merged mode. Checks
 whether boundaries sit on original boundaries, don't overlap, fully cover
 the original spoken spans, and whether any line/duration is excessive.
 Use `--strict` for a 1:1 translation.
+
+**Reading speed.** Translations are often longer than the speech they
+replace. Limits in characters per second, from Netflix's per-language timed
+text style guides: Japanese 7, Chinese 11, Korean 14, everything else 20. Over
+the limit is a warning, over 1.25 times the limit is an error. Fix it in this
+order: `fit_timing.py` first (it uses the silence after the caption), then
+shorten the text to the number of characters it prints. Cut repeated words and
+fillers before you cut meaning. `--allow 12,45` accepts blocks that are fast on
+purpose (a chant, a repeated hook).
 
 ### ③ Nuance review
 
@@ -450,6 +467,13 @@ publish. The **video ID** is the part after `v=` in a watch URL, the part
 after `youtu.be/`, or the ID in the Studio video-details URL. The video must
 already be uploaded to YouTube (private or unlisted is fine).
 
+**What the upload checks first.** It stops before sending anything when the
+SRT has unreadable or overlapping entries or an empty caption, or when the last
+caption ends after the video does (the SRT of another cut). The published
+version is saved to `caption_backup/` in the config folder before it is
+replaced; to undo, upload that file. If the published captions are already
+identical, nothing is sent. Auto-generated (ASR) tracks are never touched.
+
 `--draft` uploads as a private draft invisible to viewers, for review
 before publishing from Studio. **Uploading changes public content — in
 `review` mode get explicit approval before running this, and use `--draft` for the first
@@ -479,10 +503,18 @@ PowerShell, cmd and bash). `--en-title X` still works as an alias for
 `--title "en=X"`. `--token` is
 optional here too (same default as ④).
 
-**Nothing appends a suffix like "(ENG SUB)" automatically.** Propose a
-handful of title options per language that summarize the situation
-concisely, get the final choice, and pass it verbatim (suffix included).
-Tone varies per video, so this isn't automated.
+**No suffix is added unless you ask for it.** Propose a handful of title
+options per language that summarize the situation concisely and get the final
+choice. Then either write the suffix into the title yourself, or pass
+`--label` to add each language's own marker (table in ⑦) to the titles you
+set. `--label-all` adds it to every localized title the video already has. Both
+only mark languages that really have an uploaded caption track, so upload the
+captions first (+50 units for the track list).
+
+`--dry-run` prints the changes and sends nothing. The previous titles are saved
+to `caption_backup/` before every change. If the video also has a regional
+entry such as `en-US`, viewers there see that one instead of `en`, so the
+fields you change are copied to it (except between Chinese variants).
 
 **The `defaultLanguage` trap:** YouTube decides which locale sees the `en`
 localization by the `localizations` map, not by `defaultLanguage`. A
@@ -558,37 +590,55 @@ long list: each caption upload costs ~450 quota units (about 20 per day), and
 every future video repeats the cost. Store the choice in prefs
 `target_languages`.
 
-**Skeleton rule.** Reuse the pivot's merged blocks and timecodes 1:1. Do not
+**Skeleton rule.** Reuse the pivot's merged blocks and start times 1:1. Do not
 re-design boundaries per language — the pivot review already resolved
-speakers, subjects and references, and every language inherits that.
+speakers, subjects and references, and every language inherits that. Only the
+end of a caption may differ, by up to 1.5 seconds of silence.
+
+**The time slot is inherited, the reading speed is not.** A line that fits
+English can be unreadable in Japanese or German in the same two seconds. So the
+translators get a character budget per block *before* they write (step 2), and
+the check measures speed per language (step 4).
 
 ```bash
 # 1) pull the published tracks (no local editor SRT needed; ASR tracks skipped)
 python3 scripts/download_caption.py --video <videoId> --all --out-dir <work>
+#    public video and yt-dlp installed: --public instead of --all costs no quota
 
-# 2) translate: meaning from the pivot track, tone/register from the source language.
+# 2) make the translator sheet: source, pivot and the maximum characters per language
+python3 scripts/align_pairs.py <source.srt> <work>/<videoId>.en.srt --budget ja,es,de -o <work>/sheet.md
+#    then translate: meaning from the pivot track, tone/register from the source language.
 #    One agent per language, in parallel. If the source track is auto-generated (ASR)
 #    and disagrees with the pivot, follow the pivot.
 
-# 3) mechanical check (same blocks/timecodes, leftovers, line limits)
+# 3) give fast captions the silence after them; it lists what still has to be shortened
+python3 scripts/fit_timing.py <work>/<videoId>.ja.srt <work>/<videoId>.es.srt --speech <work>/<videoId>.en.srt
+
+# 4) mechanical check (same blocks/start times, reading speed, leftovers, line limits)
 python3 scripts/check_parallel.py <work>/<videoId>.en.srt <work>/<videoId>.ja.srt --lang ja
 #    blocks that must stay as in the pivot (a pun, a brand phrase, an English word
 #    said on camera):  --keep-same 95,144
 
-# 4) cross-review by a DIFFERENT agent (fresh eyes) reading source / pivot / target
+# 5) cross-review by a DIFFERENT agent (fresh eyes) reading source / pivot / target
 #    side by side: meaning, register and forms of address, that language's
 #    subtitle conventions, then back to 3)
 
-# 5) upload each language, then all localized titles/descriptions in one call
+# 6) upload each language, then all localized titles/descriptions in one call
 python3 scripts/upload_caption.py --video <videoId> --srt <work>/<videoId>.ja.srt --lang ja --name "日本語"
 python3 scripts/set_localization.py --video <videoId> --locs <work>/<videoId>.locs.json
 #    locs.json = {"ja": {"title": "...【日本語字幕】", "description": "..."}, "es": {...}}
 ```
 
+**Revising published tracks.** Fetch them with `--public` into a folder of
+their own, edit copies, and upload with `--current <that folder>`: the fetched
+file becomes the backup, which saves 200 units per track (about 500 instead of
+700). It is ignored when the track changed after you fetched it.
+
 **What to hand each translator agent** (write it once as a brief file): the
 video context (who is who, the relationships, forms of address), the rule
 "same block count and timecodes as the pivot, at most 2 lines", the line
-limits (ja/zh 18 characters, th 40, others 44), terms that stay in their
+limits (ja/zh 18 characters, th 40, others 44), the character budget from the
+step 2 sheet, terms that stay in their
 original form (artist names, song titles, gear, genre words the local scene
 actually uses), lyrics handling (♪-marked blocks), and "if a block is truly
 ambiguous, translate conservatively and list it — do not guess". Per-language

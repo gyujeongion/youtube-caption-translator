@@ -850,6 +850,8 @@ class UploadCaptionTests(unittest.TestCase):
                 mock.patch.object(U, "access_token", return_value="AT") as at, \
                 mock.patch.object(U, "list_tracks", return_value=tracks or []), \
                 mock.patch.object(U, "send", side_effect=lambda url, method, meta, srt, tok: sent.append(method) or {"id": "TID"}), \
+                mock.patch.object(U, "video_seconds", return_value=60), \
+                mock.patch.object(U, "download", return_value=b"1\n00:00:01,000 --> 00:00:02,000\nold\n"), \
                 mock.patch.object(sys, "argv", ["upload_caption.py", *argv]), contextlib.redirect_stdout(out):
             srt = pathlib.Path(td) / "a.srt"
             srt.write_text("1\n00:00:01,000 --> 00:00:02,000\nhi\n", encoding="utf-8")
@@ -871,11 +873,11 @@ class UploadCaptionTests(unittest.TestCase):
     def test_quota_estimates(self):
         _, out, sent, _ = self.run_main(["--video", "V", "--srt", "SRT", "--lang", "en"])
         self.assertEqual(sent, ["POST"])
-        self.assertIn("quota used this run ~450 units", out)
+        self.assertIn("quota used this run ~451 units", out)
         _, out, sent, _ = self.run_main(["--video", "V", "--srt", "SRT", "--lang", "en"],
                                         tracks=[{"id": "T1", "snippet": {"language": "en"}}])
         self.assertEqual(sent, ["PUT"])
-        self.assertIn("quota used this run ~500 units", out)
+        self.assertIn("quota used this run ~701 units", out)
         _, out, sent, _ = self.run_main(["--video", "V", "--list"])
         self.assertIn("quota used this run ~50 units", out)
 
@@ -883,7 +885,7 @@ class UploadCaptionTests(unittest.TestCase):
         _, out, sent, _ = self.run_main(["--video", "V", "--srt", "SRT", "--lang", "en", "--dry-run"])
         self.assertEqual(sent, [])
         self.assertIn("DRY RUN", out)
-        self.assertIn("~450", out)
+        self.assertIn("~451", out)
 
 
 if __name__ == "__main__":

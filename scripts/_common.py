@@ -28,6 +28,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 
 # --------------------------------------------------------------------------
 # config dir / env / prefs
@@ -366,6 +367,91 @@ MAX_LINES = 2
 MAX_LINE_CHARS = 42
 GAP_BREAK_SECONDS = 0.8
 MIN_BLOCK_SECONDS = 1.0
+
+
+# --------------------------------------------------------------------------
+# reading speed (shared by verify_srt, check_parallel, fit_timing, align_pairs)
+# --------------------------------------------------------------------------
+
+# Highest comfortable characters per second, from Netflix's per-language timed text style guides
+# (adult programs, the raised limit for captions that follow the speech closely). Other languages: 20.
+# Above the limit = warning, above limit * SPEED_ERROR = error.
+READING_SPEED = {"ja": 7, "zh": 11, "ko": 14}
+READING_SPEED_DEFAULT = 20
+SPEED_ERROR = 1.25
+LINGER_MS = 1500   # a caption may stay this long after the speech ends, never into the next caption
+
+
+def base_lang(lang: str) -> str:
+    return (lang or "").split("-")[0].lower()
+
+
+def lang_from_name(path: pathlib.Path) -> str:
+    """video.zh-TW.srt -> zh-TW ('' when the name carries no language code)"""
+    parts = path.name.split(".")
+    return parts[-2] if len(parts) >= 3 and _LANG_RE.match(parts[-2]) else ""
+
+
+def reading_limit(lang: str) -> int:
+    return READING_SPEED.get(base_lang(lang), READING_SPEED_DEFAULT)
+
+
+def reading_length(text: str, lang: str) -> int:
+    """Characters a viewer reads. A line break is a space except in ja/zh; combining marks do not count.
+    In Korean, spaces, punctuation and Latin letters count as half (same Netflix guide)."""
+    text = text.replace("\n", "" if base_lang(lang) in ("ja", "zh") else " ")
+    seen = [c for c in unicodedata.normalize("NFC", text) if unicodedata.category(c) not in ("Mn", "Me")]
+    half = sum(c.isascii() for c in seen) if base_lang(lang) == "ko" else 0
+    return len(seen) - half // 2
+
+
+def chars_per_second(entry: dict, lang: str) -> float:
+    return round(reading_length(entry["text"], lang) / max(entry["end"] - entry["start"], 1) * 1000, 1)
+
+
+def latest_end(entries: list[dict], i: int, spoken: int | None = None) -> int:
+    """Latest time (ms) caption i may stay on screen. spoken = when the speech ends (default: its current end)."""
+    end = entries[i]["end"]
+    late = max(end, (end if spoken is None else spoken) + LINGER_MS)
+    return max(end, min(late, entries[i + 1]["start"])) if i + 1 < len(entries) else late
+
+
+def char_budget(entries: list[dict], i: int, lang: str) -> int:
+    """How many characters fit caption i when its end is stretched into the silence after it."""
+    return int((latest_end(entries, i) - entries[i]["start"]) / 1000 * reading_limit(lang))
+
+
+def is_music(text: str) -> bool:
+    """Lyrics (music note) and [bracketed] titles / sound cues: exempt from speed and translation checks."""
+    return "\u266a" in text or "\u266b" in text or text.lstrip().startswith("[")
+
+
+def speed_problems(entries: list[dict], lang: str, allow: set[int] | frozenset = frozenset()
+                   ) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    warnings: list[str] = []
+    top = reading_limit(lang)
+    for i, e in enumerate(entries):
+        speed = chars_per_second(e, lang)
+        if speed <= top or is_music(e["text"]):
+            continue
+        room = char_budget(entries, i, lang)
+        fix = "fit_timing.py can fix it" if reading_length(e["text"], lang) <= room else f"shorten to {room} characters"
+        hard = speed > top * SPEED_ERROR and i + 1 not in allow
+        (errors if hard else warnings).append(
+            f"#{i + 1} {speed:.0f} characters/second (limit {top}) -- {fix}: {e['text'].replace(chr(10), ' ')}")
+    return errors, warnings
+
+
+def parse_blocks(text: str) -> set[int]:
+    """'95, 144' -> {95, 144}. Raises ValueError."""
+    out = set()
+    for item in (x.strip() for x in (text or "").split(",")):
+        if item and not item.isdigit():
+            raise ValueError(f"expected block numbers like 95,144, got {item!r}")
+        if item:
+            out.add(int(item))
+    return out
 
 
 def _clean(text: str) -> str:
