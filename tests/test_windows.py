@@ -768,16 +768,20 @@ class ThumbnailArgvTests(unittest.TestCase):
         with hangul_dir(PCT_DIR) as d:
             def fake_run(cmd, **kw):
                 seen.append(cmd)
-                (d / "source.mp4").write_bytes(b"v")
+                (d / cmd[cmd.index("-o") + 1].replace("%(ext)s", "mp4")).write_bytes(b"v")
                 return subprocess.CompletedProcess(cmd, 0)
             with mock.patch.object(C, "find_ytdlp", return_value=[sys.executable, "-m", "yt_dlp"]), \
                     mock.patch.object(E.subprocess, "run", side_effect=fake_run), support.quiet():
                 got = E.download_source("https://www.youtube.com/watch?v=abc", d, 1080)
-            self.assertEqual(got, d / "source.mp4")
+                again = E.download_source("https://www.youtube.com/watch?v=abc", d, 1080)
+                other = E.download_source("https://www.youtube.com/watch?v=xyz", d, 1080)
+            self.assertEqual((got.parent, got.suffix, again), (d, ".mp4", got))
+            self.assertNotEqual(got, other)                                             # never another video's frames
+            self.assertEqual(len(seen), 2)
         cmd = seen[0]
         self.assertEqual(cmd[:3], [sys.executable, "-m", "yt_dlp"])
         self.assertEqual(cmd[cmd.index("-P") + 1], os.path.abspath(d))              # folder via -P, never inside -o
-        self.assertEqual(cmd[cmd.index("-o") + 1], "source.%(ext)s")               # '%' / ':' in the folder cannot break it
+        self.assertRegex(cmd[cmd.index("-o") + 1], r"^source_[0-9a-f]{8}\.%\(ext\)s$")               # '%' / ':' in the folder cannot break it
         self.assertEqual(cmd[-2:], ["--", "https://www.youtube.com/watch?v=abc"])  # a URL can never be an option
 
     def test_missing_ytdlp_and_ffmpeg_give_install_advice_not_a_traceback(self):

@@ -19,9 +19,9 @@ not a screen capture.
         --out /tmp/thumb_candidates/gallery.html --title "Video title thumbnail candidates"
 
 For a URL, `grab` downloads the best video-only stream with yt-dlp (1080p cap by
-default, adjust with --max-height) into a temporary mp4 and extracts frames from
-it; a local file is used as-is. When extracting several points in one session,
-pass --keep-source to reuse the download (no re-download each time).
+default, adjust with --max-height) into the --out folder and extracts frames from
+it; a local file is used as-is. Running it again with the same URL and folder reuses
+the download; delete it when you are done.
 
 Only the standard library plus ffmpeg/ffprobe (and yt-dlp for downloads) are used.
 JPEG resizing for the gallery uses ffmpeg (-vf scale) on every OS (no macOS-only sips).
@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import hashlib
 import html
 import json
 import os
@@ -58,16 +59,19 @@ def ts_slug(ts: str) -> str:
 
 
 def download_source(url: str, out_dir: Path, max_height: int) -> Path:
-    dest = out_dir / "source.mp4"
-    if dest.exists():
-        return dest
+    # one name per URL, so another video in the same folder never gets this video's frames
+    stem = "source_" + hashlib.sha1(f"{url} {max_height}".encode()).hexdigest()[:8]
+    dest = out_dir / f"{stem}.mp4"
+    done = [p for p in out_dir.glob(f"{stem}.*") if p.suffix != ".part"]
+    if done:
+        return done[0]
     ytdlp = C.find_ytdlp()
     if not ytdlp:
         raise SystemExit("yt-dlp not found. Install it (pip install yt-dlp, winget/choco/brew install yt-dlp) and "
                          "open a new terminal, or pass a local video file instead of a URL.")
     fmt = f"bestvideo[height<={max_height}][ext=mp4]/bestvideo[height<={max_height}]"
     # -P + a bare template: the folder is never parsed as an output template (a '%' or ':' in the path is safe)
-    cmd = [*ytdlp, "-f", fmt, "-P", C.media_arg(out_dir), "-o", "source.%(ext)s", "--", url]
+    cmd = [*ytdlp, "-f", fmt, "-P", C.media_arg(out_dir), "-o", f"{stem}.%(ext)s", "--", url]
     print(f"$ {C.format_cmd(cmd)}", file=sys.stderr)
     try:
         subprocess.run(cmd, check=True, stdin=subprocess.DEVNULL)
@@ -75,9 +79,9 @@ def download_source(url: str, out_dir: Path, max_height: int) -> Path:
         raise SystemExit(f"yt-dlp failed (exit {e.returncode}); the message above says why.") from None
     if not dest.exists():
         # The extension may not be mp4 -- find the file that was actually downloaded
-        cands = list(out_dir.glob("source.*"))
+        cands = list(out_dir.glob(f"{stem}.*"))
         if not cands:
-            raise SystemExit("Download failed: no source.* file was produced")
+            raise SystemExit("Download failed: no source file was produced")
         dest = cands[0]
     return dest
 
@@ -102,6 +106,8 @@ def grab(args: argparse.Namespace) -> None:
         slug = ts_slug(ts)
         burst_dir = out_dir / slug
         burst_dir.mkdir(exist_ok=True)
+        for old in burst_dir.glob(f"{slug}_*.png"):  # left over from an earlier, longer burst
+            old.unlink()
         # the output pattern is relative to burst_dir (cwd), so a '%' in the folder name cannot break the
         # %02d pattern; the filter holds only fps=, never a path
         cmd = [
@@ -118,9 +124,8 @@ def grab(args: argparse.Namespace) -> None:
         n = len(list(burst_dir.glob("*.png")))
         print(f"{ts} -> {burst_dir} ({n} frames)")
 
-    if not args.keep_source and is_url(args.source):
-        print(f"Source kept at {video_path} -- pass --keep-source to reuse it, "
-              f"or delete it yourself", file=sys.stderr)
+    if is_url(args.source):
+        print(f"Source kept at {video_path}", file=sys.stderr)
 
     print(f"\nNext: look through each folder, copy the best frame of each into "
           f"{out_dir}/picks/ as '01_label.png' etc., then run the gallery command.")
@@ -238,7 +243,7 @@ def main():
     g.add_argument("--burst", type=float, default=2.0, help="seconds extracted per point")
     g.add_argument("--fps", type=float, default=6.0, help="frames per second within each burst")
     g.add_argument("--max-height", type=int, default=1080, help="download resolution cap (height in px)")
-    g.add_argument("--keep-source", action="store_true")
+    g.add_argument("--keep-source", action="store_true", help=argparse.SUPPRESS)  # old flag; the source is always kept
     g.set_defaults(func=grab)
 
     gal = sub.add_parser("gallery", help="turn the picks folder into a base64-inline HTML gallery")

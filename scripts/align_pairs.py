@@ -32,20 +32,24 @@ def build(src_path: str, dst_path: str, langs: tuple[str, ...] = ()) -> str:
         "(3) preservation of proper nouns and terms. Report problems by block number.",
         "",
     ]
+    def overlaps(x: dict, y: dict) -> bool:
+        return x["start"] < y["end"] and x["end"] > y["start"]
+
     for i, y in enumerate(dst):
-        covered = [x for x in src if x["start"] >= y["start"] and x["end"] <= y["end"]]
-        if not covered:
-            covered = [x for x in src
-                       if x["start"] < y["end"] and x["end"] > y["start"]]
+        covered = [x for x in src if overlaps(x, y)]
         source_text = " / ".join(x["text"].replace("\n", " ") for x in covered)
         target_text = y["text"].replace("\n", " ")
         lines += [
-            f"## {y['index']}  {y['raw_start']} -> {y['raw_end']}",
+            f"## {i + 1}  {y['raw_start']} -> {y['raw_end']}",
             f"- SRC: {source_text}",
             f"- TGT: {target_text}",
             *(["- MAX characters: " + ", ".join(f"{k} {C.char_budget(dst, i, k)}" for k in langs)] if langs else []),
             "",
         ]
+    missing = [x for x in src if x["text"] and not C.is_music(x["text"]) and not any(overlaps(x, y) for y in dst)]
+    if missing:
+        lines += ["# Source text without a translation", "",
+                  *(f"- {x['raw_start']} {x['text']}".replace("\n", " ") for x in missing), ""]
     return "\n".join(lines)
 
 

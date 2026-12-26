@@ -16,7 +16,7 @@ import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import _common as C  # noqa: E402
-from verify_srt import parse  # noqa: E402
+from verify_srt import parse, parse_text  # noqa: E402
 
 
 def stamp(ms: int) -> str:
@@ -50,13 +50,15 @@ def main(argv: list[str] | None = None) -> int:
     a = ap.parse_args(argv)
     try:
         speech = parse(C.expand_path(a.speech))
-        jobs = [(p, C.lang_from_name(p), parse(p)) for p in map(C.expand_path, a.srt)]
+        jobs = [(p, C.lang_from_name(p), *parse_text(C.read_text_file(p))) for p in map(C.expand_path, a.srt)]
     except (OSError, ValueError) as e:
         raise SystemExit(f"error: {e}") from None
-    for p, lang, entries in jobs:
+    for p, lang, entries, lost in jobs:
+        if lost:  # rewriting the file would silently delete them
+            raise SystemExit(f"error: {p.name}: nothing changed, fix these first:\n  " + "\n  ".join(lost))
         if not lang or not entries:
             raise SystemExit(f"error: {p.name}: need captions and a language code in the file name (video.ja.srt)")
-    for p, lang, entries in jobs:
+    for p, lang, entries, _ in jobs:
         moved = fit(entries, lang, speech)
         C.write_text_lf(p, dump(entries))
         fast = [e for e in enumerate(entries, 1)

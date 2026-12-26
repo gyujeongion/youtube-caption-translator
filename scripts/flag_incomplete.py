@@ -64,7 +64,8 @@ def classify(text: str):
     last = t.split()[-1]
 
     for suf in DANGLING_STRONG:
-        if last.endswith(suf):
+        # a one-syllable particle must be attached to a word; "와" on its own is "wow" or "come"
+        if last.endswith(suf) and (len(suf) > 1 or last != suf):
             return ("strong", f"ends in '{suf}' -- more words followed")
     if ADNOMINAL.search(t):
         return ("strong", "ends in an adnominal form -- the following noun was cut off")
@@ -76,11 +77,9 @@ def classify(text: str):
     return ("weak", "no sentence-final ending")
 
 
-# Particles / dependent nouns that must be followed by a noun phrase
-NOUN_REQUIRED = [
-    "중에", "중에서", "가운데", "처럼", "보다", "말고", "대신",
-    "의", "와", "과", "랑", "이랑", "하고", "밖에",
-]
+# Words that must be followed by a noun phrase. "처럼 좋다", "밖에 없다", "형이랑 갔다" are correct Korean
+# with a predicate right after, so those particles are not listed.
+NOUN_REQUIRED = ["중에", "중에서", "가운데", "의"]
 
 
 def check_seams(ko: str):

@@ -17,6 +17,7 @@ import check_parallel as P
 import download_caption as D
 import fit_timing as F
 import flag_incomplete as I
+import frames_at as FA
 import set_localization as L
 import upload_caption as U
 import verify_srt as V
@@ -242,6 +243,44 @@ class TitleTests(unittest.TestCase):
     def test_title_with_label_over_100_characters_is_refused(self):
         with self.assertRaises(SystemExit):
             self.run_main("--title", "en=" + "a" * 95, "--label")
+
+
+class SafetyTests(unittest.TestCase):
+    def test_fit_timing_never_drops_unreadable_captions(self):
+        text = srt((0, 1000, "Hi."), (1000, 2000, "Yo.")).replace("00:00:01,000 -->", "00:00:01 -->")
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d, "v.en.srt")
+            p.write_text(text, encoding="utf-8")
+            with self.assertRaises(SystemExit), quiet():
+                F.main([str(p), "--speech", str(p)])
+            self.assertEqual(p.read_text(encoding="utf-8"), text)
+
+    def test_draft_never_hides_a_public_track(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = pathlib.Path(d, "v.en.srt")
+            p.write_text(srt((0, 9000, "Hi.")), encoding="utf-8")
+            with mock.patch.object(U, "access_token", return_value="AT"), mock.patch.object(U, "send") as send, \
+                    mock.patch.object(U, "list_tracks", return_value=[track("en")]), \
+                    mock.patch.object(U, "video_seconds", return_value=10), quiet():
+                with self.assertRaisesRegex(SystemExit, "already public"):
+                    U.main(["--video", "VID", "--srt", str(p), "--draft", "--token", "t.json"])
+            send.assert_not_called()
+
+    def test_srt_timecode_comma_is_a_decimal_point(self):
+        self.assertEqual(FA.split_times("00:04:26,500,1:00"), [266.5, 60.0])
+        self.assertEqual(FA.split_times("4:25.4,9:12,552"), [265.4, 552.0, 552.0])
+
+    def test_correct_korean_is_not_flagged(self):
+        for text in ("원본 노래밖에 / 없잖아요.", "요런 것처럼 / 좋다"):
+            self.assertIsNone(I.check_seams(text))
+        self.assertIsNotNone(I.check_seams("형이 자주 플레이하는 거 중에 / 터진다 그냥"))
+
+    def test_review_table_lists_untranslated_source(self):
+        with tempfile.TemporaryDirectory() as d:
+            a, b = pathlib.Path(d, "v.ko.srt"), pathlib.Path(d, "v.en.srt")
+            a.write_text(srt((0, 1000, "가"), (5000, 6000, "나")), encoding="utf-8")
+            b.write_text(srt((0, 1000, "A")), encoding="utf-8")
+            self.assertIn("without a translation", A.build(str(a), str(b)))
 
 
 if __name__ == "__main__":

@@ -34,19 +34,28 @@ def to_sec(v):
         out += float('0.' + frac)
     return out
 
+def split_times(text):
+    """Comma-separated times. The comma inside a full SRT timecode (00:04:25,400) is a decimal point."""
+    text = re.sub(r'(\d+:\d{2}:\d{2}),(\d{3})(?!\d|:|\.)', r'\1.\2', text)
+    return [to_sec(v) for v in text.split(',') if v.strip()]
+
 def probe(video):
     # shutil.which is PATHEXT-aware (ffprobe.exe / .cmd shims on Windows); a missing tool surfaces as
     # FileNotFoundError from subprocess. media_arg() makes the path absolute so it can never look like an option.
     exe = shutil.which('ffprobe') or 'ffprobe'
     r = subprocess.run(
         [exe, '-v', 'error', '-select_streams', 'v:0',
-         '-show_entries', 'stream=width,height', '-show_entries', 'format=duration',
+         '-show_entries', 'stream=width,height:stream_side_data=rotation', '-show_entries', 'format=duration',
          '-of', 'json', C.media_arg(video)],
         capture_output=True, text=True, encoding='utf-8', errors='replace', check=True,
         stdin=subprocess.DEVNULL)
     d = json.loads(r.stdout)
     st = d['streams'][0]
-    return int(st['width']), int(st['height']), float(d['format']['duration'])
+    w, h = int(st['width']), int(st['height'])
+    turn = next((s['rotation'] for s in st.get('side_data_list', []) if 'rotation' in s), 0)
+    if round(float(turn)) % 180:  # portrait phone video: ffmpeg rotates it before the crop
+        w, h = h, w
+    return w, h, float(d['format']['duration'])
 
 def crop_filter(name, w, h):
     """Pick a person region by splitting the frame into thirds. Ratio-based, not pixel-based (works for any resolution)."""
@@ -107,9 +116,13 @@ def main():
         step = dur / (a.sample + 1)
         times += [step * (i + 1) for i in range(a.sample)]
     if a.at:
-        times += [to_sec(v) for v in a.at.split(',') if v.strip()]
+        times += split_times(a.at)
     if not times:
         raise SystemExit('one of --at or --sample is required')
+
+    late = [t for t in times if t >= dur]
+    if late:  # ffmpeg can exit 0 without writing a file for these
+        raise SystemExit(f"past the end of the video ({dur:.1f}s): " + ", ".join(f"{t:.1f}s" for t in late))
 
     made = []
     for sec in sorted(set(times)):

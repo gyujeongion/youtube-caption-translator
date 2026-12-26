@@ -560,9 +560,8 @@ python3 scripts/extract_thumbnails.py gallery --picks-dir "<working folder>/thum
 
 `grab` needs `yt-dlp` only when given a URL; it downloads the best available quality (1080p cap by
 default) — don't reuse a lower-resolution copy you may have
-downloaded for analysis elsewhere. Pass `--keep-source` to reuse the
-downloaded file across multiple calls in the same session instead of
-re-downloading every time.
+downloaded for analysis elsewhere. Running it again with the same URL and `--out` reuses the
+downloaded file.
 
 **Why a base64-inlined HTML gallery**: sending several full-resolution PNGs
 (megabytes each) as separate file attachments can hit network timeouts and

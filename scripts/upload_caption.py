@@ -259,6 +259,8 @@ def main(argv: list[str] | None = None) -> int:
         raise SystemExit("Nothing uploaded. Fix the SRT first:\n" + "\n".join(f"  - {p}" for p in problems[:20]))
 
     existing = find_track(tracks, a.lang)
+    if a.draft and existing and not existing["snippet"].get("isDraft"):
+        raise SystemExit(f"Nothing uploaded: the '{a.lang}' track is already public, and --draft would hide it from viewers.")
     current = saved_copy(a.current, a.video, existing) if existing else None
     q = urllib.parse.urlencode({"part": "snippet", "uploadType": "multipart"})
 
